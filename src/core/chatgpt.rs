@@ -1,7 +1,7 @@
 //! Subscription-backed Responses API integration using OpenAI's public OAuth flow.
 //! Credentials never cross the webview bridge. Each account has its own OS-keyring
 //! record; the disk registry contains identity mappings and public model names only.
-use crate::{
+use crate::core::{
     context,
     ollama::{ChatRequest, ChatResult, TokenEvent},
 };
@@ -52,9 +52,26 @@ const MAX_ANSWER: usize = 200000; // Matches the persisted session answer limit.
 pub struct ChatgptModel {
     pub slug: String,
     pub display_name: String,
+    /// Reasoning efforts the model accepts, as listed by the account catalog.
+    #[serde(default)]
+    pub reasoning_efforts: Vec<String>,
 }
 
-#[derive(Serialize)]
+/// Live answers need the first word fast: pick the least reasoning the model allows.
+/// Recaps can afford a little more. `None` sends no reasoning setting at all.
+pub fn reasoning_effort(efforts: &[String], summary: bool) -> Option<&'static str> {
+    let order: &[&'static str] = if summary {
+        &["low", "minimal", "none", "medium"]
+    } else {
+        &["none", "minimal", "low", "medium"]
+    };
+    order
+        .iter()
+        .copied()
+        .find(|effort| efforts.iter().any(|supported| supported.eq_ignore_ascii_case(effort)))
+}
+
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatgptAccount {
     pub id: String,
@@ -63,7 +80,7 @@ pub struct ChatgptAccount {
     pub connected: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatgptStatus {
     pub connected: bool,
@@ -704,22 +721,36 @@ impl ChatgptService {
     {
         let started = Instant::now();
         let (account, credentials) = self.authorized().await?;
-        if !account
+        let Some(model) = account
             .models
             .iter()
-            .any(|model| model.slug == request.model)
-        {
+            .find(|model| model.slug == request.model)
+        else {
             return Err("Refresh the ChatGPT models in Settings and choose a model available to this account.".into());
-        }
+        };
+        let summary = request.kind.as_deref() == Some("summary");
+        let mut effort = reasoning_effort(&model.reasoning_efforts, summary);
         let (system, user) = context::prompts(&request);
-        let response = self.client.post(format!("{RESOURCE}/responses")).bearer_auth(&credentials.access_token)
-            .json(&json!({"model":request.model,"instructions":system,"input":[{"role":"user","content":user}],"store":false,"stream":true}))
-            .send().await.map_err(network_error)?;
-        if !response.status().is_success() {
+        let response = loop {
+            let mut body = json!({"model":request.model,"instructions":system,"input":[{"role":"user","content":user}],"store":false,"stream":true});
+            if let Some(effort) = effort {
+                body["reasoning"] = json!({"effort": effort});
+            }
+            let response = self.client.post(format!("{RESOURCE}/responses")).bearer_auth(&credentials.access_token)
+                .json(&body)
+                .send().await.map_err(network_error)?;
+            if response.status().is_success() {
+                break response;
+            }
             let status = response.status().as_u16();
             let data = response_value(response).await.unwrap_or(Value::Null);
+            // A catalog can list an effort the model then rejects; retry once without it.
+            if status == 400 && effort.is_some() && data.to_string().contains("reasoning") {
+                effort = None;
+                continue;
+            }
             return Err(provider_error(status, error_code(&data)));
-        }
+        };
         let mut stream = response.bytes_stream();
         let mut parser = ResponsesParser::default();
         while let Some(chunk) = stream.next().await {
@@ -1324,9 +1355,22 @@ fn parse_models(data: &Value) -> Result<Vec<ChatgptModel>, String> {
             {
                 return None;
             }
+            let reasoning_efforts = model["supported_reasoning_levels"]
+                .as_array()
+                .map(|levels| {
+                    levels
+                        .iter()
+                        .take(16)
+                        .filter_map(|level| level["effort"].as_str().or_else(|| level.as_str()))
+                        .filter(|effort| effort.len() <= 32)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
             Some(ChatgptModel {
                 slug: slug.to_string(),
                 display_name: display_name.to_string(),
+                reasoning_efforts,
             })
         })
         .collect())
@@ -1594,6 +1638,22 @@ mod tests {
         );
     }
     #[test]
+    fn live_answers_request_the_least_reasoning_the_model_supports() {
+        let models = parse_models(&json!({"models":[
+            {"slug":"thinker","display_name":"Thinker","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]},
+            {"slug":"fast","display_name":"Fast","visibility":"list","supported_reasoning_levels":["none","low"]},
+            {"slug":"plain","display_name":"Plain","visibility":"list"}
+        ]})).unwrap();
+        assert_eq!(reasoning_effort(&models[0].reasoning_efforts, false), Some("low"));
+        assert_eq!(reasoning_effort(&models[1].reasoning_efforts, false), Some("none"));
+        assert_eq!(reasoning_effort(&models[1].reasoning_efforts, true), Some("low"));
+        assert_eq!(reasoning_effort(&models[2].reasoning_efforts, false), None);
+        // Registries saved by 0.1 have no effort list and still load.
+        let saved: ChatgptModel =
+            serde_json::from_value(json!({"slug":"old","displayName":"Old"})).unwrap();
+        assert!(saved.reasoning_efforts.is_empty());
+    }
+    #[test]
     fn stream_handles_split_utf8_and_requires_completed() {
         let mut parser = ResponsesParser::default();
         let event = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Héllo\"}\r\n\r\n"
@@ -1631,11 +1691,11 @@ mod tests {
     fn signed_identity_requires_issuer_audience_expiration_nonce_and_signature() {
         // This generated private key is only a test fixture, never an app credential.
         let key = jsonwebtoken::EncodingKey::from_rsa_pem(include_bytes!(
-            "../test-fixtures/chatgpt-test-key.pem"
+            "../../tests/fixtures/chatgpt-test-key.pem"
         ))
         .unwrap();
         let keys: JwkSet =
-            serde_json::from_str(include_str!("../test-fixtures/chatgpt-test-jwks.json")).unwrap();
+            serde_json::from_str(include_str!("../../tests/fixtures/chatgpt-test-jwks.json")).unwrap();
         let mut header = jsonwebtoken::Header::new(Algorithm::RS256);
         header.kid = Some("fixture".into());
         let claims = json!({"iss":ISSUER,"aud":"oaiapp_a","sub":"verified-subject","iat":unix_time(),"exp":unix_time()+600,"nonce":"nonce","email":"test@example.com"});

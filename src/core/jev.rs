@@ -1,4 +1,4 @@
-use crate::{context::validate_request, ollama::ChatRequest};
+use crate::core::{context::validate_request, ollama::ChatRequest};
 use futures_util::StreamExt;
 use keyring::{Entry, Error as KeyringError};
 use reqwest::Client;

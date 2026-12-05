@@ -1,5 +1,5 @@
 name: Set up NextCue desktop build
-description: Install Node, Rust, and native audio/webview build dependencies.
+description: Install the pinned Rust toolchain and native audio/GPU build dependencies.
 inputs:
   target:
     description: Optional Rust compilation target
@@ -7,19 +7,21 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@v4
+    - uses: dtolnay/rust-toolchain@master
       with:
-        node-version: '22'
-        cache: npm
-    - uses: dtolnay/rust-toolchain@stable
-      with:
+        # Keep in step with rust-toolchain.toml (GPUI Kit needs Rust 1.95+).
+        toolchain: '1.100.1'
+        components: clippy
         targets: ${{ inputs.target }}
     - name: Linux native dependencies
       if: runner.os == 'Linux'
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install -y build-essential cmake clang libclang-dev libasound2-dev libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2 xdg-utils file
+        sudo apt-get install -y build-essential cmake clang libclang-dev pkg-config \
+          libasound2-dev libfontconfig1-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev \
+          libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libdbus-1-dev libzstd-dev \
+          libfuse2 xdg-utils file
     - name: Windows libclang
       if: runner.os == 'Windows'
       shell: pwsh
@@ -31,7 +33,4 @@ runs:
         "LIBCLANG_PATH=$llvmDirectory" >> $env:GITHUB_ENV
     - uses: Swatinem/rust-cache@v2
       with:
-        workspaces: src-tauri -> target
         key: ${{ inputs.target }}
-    - shell: bash
-      run: npm ci

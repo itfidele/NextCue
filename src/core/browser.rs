@@ -2,7 +2,7 @@
 //! Messages contain a provider label and a random page ID, never a URL, meeting
 //! code, page content, transcript, screenshot, or browser-account credential.
 
-use crate::meeting::MeetingHint;
+use crate::core::meeting::MeetingHint;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -67,6 +66,15 @@ struct BrowserInner {
     shutdown: Notify,
 }
 
+/// Host callbacks: whether meeting detection is on, and where a hint goes.
+#[derive(Clone)]
+pub struct BrowserHost {
+    pub runtime: tokio::runtime::Handle,
+    pub keychain_service: String,
+    pub enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub on_hint: Arc<dyn Fn(MeetingHint) + Send + Sync>,
+}
+
 #[derive(Clone)]
 pub struct BrowserService {
     inner: Arc<BrowserInner>,
@@ -93,13 +101,14 @@ impl BrowserService {
 
     /// Call after Services has been managed. Detection remains opt-in, and every
     /// authenticated request checks the current setting before emitting a hint.
-    pub fn initialize(&self, app: AppHandle) {
+    pub fn initialize(&self, host: BrowserHost) {
         if self.inner.initialized.swap(true, Ordering::AcqRel) {
             return;
         }
         let service = self.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(detail) = service.serve(app).await {
+        let runtime = host.runtime.clone();
+        runtime.spawn(async move {
+            if let Err(detail) = service.serve(host).await {
                 service.publish(BrowserConnection::unavailable(&detail));
             }
         });
@@ -151,9 +160,9 @@ impl BrowserService {
         self.inner.ready.notify_waiters();
     }
 
-    async fn serve(&self, app: AppHandle) -> Result<(), String> {
+    async fn serve(&self, host: BrowserHost) -> Result<(), String> {
         let directory = self.inner.directory.clone();
-        let keychain_service = format!("{}.browser", app.config().identifier);
+        let keychain_service = format!("{}.browser", host.keychain_service);
         let pairing_directory = directory.clone();
         let preferred_port =
             tokio::task::spawn_blocking(move || read_preferred_port(&pairing_directory))
@@ -218,11 +227,11 @@ impl BrowserService {
             let Ok(permit) = capacity.clone().try_acquire_owned() else {
                 continue;
             };
-            let app = app.clone();
+            let host = host.clone();
             let token = token.clone();
             let recent = recent.clone();
             let inner = self.inner.clone();
-            tauri::async_runtime::spawn(async move {
+            tokio::spawn(async move {
                 let _permit = permit;
                 let _ = tokio::time::timeout(REQUEST_TIMEOUT, async {
                     handle_connection(
@@ -231,16 +240,9 @@ impl BrowserService {
                         &token,
                         &recent,
                         &inner.stopped,
-                        || {
-                            app.state::<crate::Services>()
-                                .background
-                                .current()
-                                .meeting_detection
-                        },
+                        || (host.enabled)(),
                         |hint| {
-                            app.state::<crate::Services>()
-                                .background
-                                .emit_meeting_hint(&app, hint);
+                            (host.on_hint)(hint);
                             true
                         },
                     )

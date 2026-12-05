@@ -1,6 +1,6 @@
 //! Claude subscriptions remain owned and authenticated by the user's unmodified
 //! Claude Code installation. NextCue never reads or creates OAuth credentials.
-use crate::{
+use crate::core::{
     context,
     ollama::{ChatRequest, ChatResult, TokenEvent},
 };

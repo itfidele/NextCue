@@ -6,7 +6,7 @@ use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     process::Stdio,
     sync::Mutex,
@@ -19,11 +19,19 @@ use tokio::{
 use url::Url;
 
 pub const DEFAULT_URL: &str = "http://127.0.0.1:11434";
-pub const DEFAULT_MODEL: &str = "qwen2.5:7b-instruct";
+/// A 3B model answers in well under a second on Apple Silicon and needs ~2 GB of RAM.
+/// Larger models remain available in Settings.
+pub const DEFAULT_MODEL: &str = "qwen2.5:3b-instruct";
+/// Keep the model in memory between questions; Ollama's default unloads after 5 minutes.
+const KEEP_ALIVE: &str = "30m";
+/// Answers always use the same context size: changing `num_ctx` makes Ollama reload the model.
+const ANSWER_CONTEXT: u32 = 8_192;
+const ANSWER_TOKENS: u32 = 400;
+const SUMMARY_TOKENS: u32 = 1_000;
 const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 const MAX_LINE: usize = 512 * 1024;
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatRequest {
     pub request_id: String,
@@ -108,7 +116,7 @@ fn has_remote(value: &Value) -> bool {
 }
 
 pub fn validate_chat(request: &ChatRequest) -> Result<(), String> {
-    crate::context::validate_request(request)?;
+    crate::core::context::validate_request(request)?;
     if cloud_model(&request.model) {
         return Err("Cloud models are disabled. Choose a locally installed Ollama model.".into());
     }
@@ -118,6 +126,8 @@ pub fn validate_chat(request: &ChatRequest) -> Result<(), String> {
 pub struct OllamaService {
     client: Client,
     requests: Mutex<HashMap<String, AbortHandle>>,
+    /// Models already confirmed to run locally, so `/api/show` is not repeated per answer.
+    local_models: Mutex<HashSet<String>>,
     daemon: Mutex<Option<Child>>,
     starting: AsyncMutex<()>,
 }
@@ -134,6 +144,7 @@ impl OllamaService {
         Ok(Self {
             client,
             requests: Mutex::new(HashMap::new()),
+            local_models: Mutex::new(HashSet::new()),
             daemon: Mutex::new(None),
             starting: AsyncMutex::new(()),
         })
@@ -237,28 +248,25 @@ impl OllamaService {
         F: Fn(TokenEvent) + Send + Sync,
     {
         let started = Instant::now();
-        // A renamed cloud model can have a harmless-looking tag. Inspect its origin before inference.
-        let show = self
+        self.ensure_local(&url, &request.model).await?;
+        let summary = request.kind.as_deref() == Some("summary");
+        let (system, user) = crate::core::context::prompts(&request);
+        let num_predict = if summary { SUMMARY_TOKENS } else { ANSWER_TOKENS };
+        let response = self
             .client
-            .post(url.join("api/show").map_err(|e| e.to_string())?)
-            .timeout(Duration::from_secs(10))
-            .json(&json!({ "model": request.model }))
+            .post(url.join("api/chat").map_err(|e| e.to_string())?)
+            .json(&json!({
+                "model": request.model, "stream": true, "think": false, "keep_alive": KEEP_ALIVE,
+                "messages": [{"role":"system","content":system}, {"role":"user","content":user}],
+                "options": {
+                    "temperature": if summary { 0.3 } else { 0.5 },
+                    "num_predict": num_predict,
+                    "num_ctx": context_size(&system, &user, num_predict),
+                }
+            }))
             .send()
             .await
             .map_err(http_error)?;
-        let info = response_json(show, MAX_RESPONSE).await?;
-        if has_remote(&info) {
-            return Err(
-                "This model runs in the cloud. Choose a locally installed Ollama model.".into(),
-            );
-        }
-        let summary = request.kind.as_deref() == Some("summary");
-        let (system, user) = crate::context::prompts(&request);
-        let response = self.client.post(url.join("api/chat").map_err(|e| e.to_string())?).json(&json!({
-            "model": request.model, "stream": true, "think": false,
-            "messages": [{"role":"system","content":system}, {"role":"user","content":user}],
-            "options": {"temperature": if summary { 0.3 } else { 0.6 }, "num_predict": if summary { 1000 } else { 800 }}
-        })).send().await.map_err(http_error)?;
         if !response.status().is_success() {
             return Err(response_error(response).await);
         }
@@ -288,6 +296,66 @@ impl OllamaService {
             model: request.model,
             duration_ms: started.elapsed().as_millis(),
         })
+    }
+
+    /// A renamed cloud model can have a harmless-looking tag. Inspect its origin
+    /// once per model before inference.
+    async fn ensure_local(&self, url: &Url, model: &str) -> Result<(), String> {
+        let key = format!("{url}|{model}");
+        if self
+            .local_models
+            .lock()
+            .map_err(|_| "Answer service is unavailable.")?
+            .contains(&key)
+        {
+            return Ok(());
+        }
+        let show = self
+            .client
+            .post(url.join("api/show").map_err(|e| e.to_string())?)
+            .timeout(Duration::from_secs(10))
+            .json(&json!({ "model": model }))
+            .send()
+            .await
+            .map_err(http_error)?;
+        if !show.status().is_success() {
+            return Err(response_error(show).await);
+        }
+        let info = response_json(show, MAX_RESPONSE).await?;
+        if has_remote(&info) {
+            return Err(
+                "This model runs in the cloud. Choose a locally installed Ollama model.".into(),
+            );
+        }
+        if let Ok(mut models) = self.local_models.lock() {
+            models.insert(key);
+        }
+        Ok(())
+    }
+
+    /// Load the model into memory ahead of the first question, with the same
+    /// context size answers use, so the first answer does not pay the load time.
+    pub async fn warm(&self, endpoint: &str, model: &str) -> Result<(), String> {
+        let url = local_url(endpoint)?;
+        if cloud_model(model) || model.trim().is_empty() || model.len() > 256 {
+            return Err("Choose a locally installed Ollama model.".into());
+        }
+        self.ensure_local(&url, model).await?;
+        let response = self
+            .client
+            .post(url.join("api/generate").map_err(|e| e.to_string())?)
+            .timeout(Duration::from_secs(120))
+            .json(&json!({
+                "model": model, "prompt": "", "stream": false, "keep_alive": KEEP_ALIVE,
+                "options": {"num_ctx": ANSWER_CONTEXT}
+            }))
+            .send()
+            .await
+            .map_err(http_error)?;
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        Ok(())
     }
 
     pub fn cancel(&self, request_id: &str) -> Result<(), String> {
@@ -364,6 +432,17 @@ impl OllamaService {
             *daemon = None;
         }
     }
+}
+
+/// The smallest standard context that fits the prompt. Answers nearly always fit
+/// the fixed 8K window, which keeps the loaded model (and its KV cache) reusable.
+fn context_size(system: &str, user: &str, num_predict: u32) -> u32 {
+    // About three bytes per token for English; generous for other scripts.
+    let estimate = ((system.len() + user.len()) / 3) as u32 + num_predict + 256;
+    [ANSWER_CONTEXT, 16_384, 32_768]
+        .into_iter()
+        .find(|size| estimate <= *size)
+        .unwrap_or(32_768)
 }
 
 fn ollama_executable() -> Option<PathBuf> {
@@ -511,6 +590,17 @@ impl StreamParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn answers_keep_one_context_size_so_the_model_is_not_reloaded() {
+        assert_eq!(context_size("system", "short question", ANSWER_TOKENS), ANSWER_CONTEXT);
+        let resume = "x".repeat(18_000);
+        assert_eq!(context_size("system", &resume, ANSWER_TOKENS), ANSWER_CONTEXT);
+        let long = "x".repeat(60_000);
+        assert_eq!(context_size("system", &long, SUMMARY_TOKENS), 32_768);
+        let huge = "x".repeat(400_000);
+        assert_eq!(context_size("", &huge, SUMMARY_TOKENS), 32_768);
+    }
+
     #[test]
     fn only_loopback_endpoints_are_allowed() {
         for value in [DEFAULT_URL, "http://localhost:11434", "http://[::1]:11434"] {
