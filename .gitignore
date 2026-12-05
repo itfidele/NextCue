@@ -9,4 +9,5 @@ release/
 test-results/
 playwright-report/
 .DS_Store
+target/
 src-tauri/target/

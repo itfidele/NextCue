@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="public/logo.svg" width="88" alt="NextCue logo" />
+  <img src="assets/logo.svg" width="88" alt="NextCue logo" />
 </p>
 
 <h1 align="center">NextCue</h1>
-<p align="center"><strong>A little help, on cue.</strong><br />Prepare for conversations. Capture what matters. Keep your next thought within reach.</p>
+<p align="center"><strong>A little help, on cue.</strong><br />Hear the question. See the answer. Say it your way.</p>
 
 <p align="center">
   <a href="https://github.com/itfidele/NextCue/actions/workflows/ci.yml"><img src="https://github.com/itfidele/NextCue/actions/workflows/ci.yml/badge.svg" alt="CI status" /></a>
@@ -20,111 +20,90 @@
   <a href="https://github.com/itfidele/NextCue/issues">Feedback</a>
 </p>
 
-NextCue is a desktop AI companion for interview preparation, meeting notes, and learning from videos. It turns the audio you choose into a local transcript, then helps you find useful answers or pull out the important points. Keep it beside your work as a floating assistant, or return to your saved sessions later.
+NextCue is a native desktop copilot for live interviews, meetings, and learning from videos. It hears both sides of a call, transcribes on your device, notices when the other person asks a question, and starts a suggested answer the moment the question ends. Keep it as a small floating overlay beside your call, or review saved sessions later.
 
-![NextCue Home — choose a conversation, practice session, meeting, or video](docs/screenshots/home.png)
+![NextCue live session: a detected interview question, a suggested answer in talking points, and the labelled transcript](docs/screenshots/live.png)
 
 ## Why NextCue?
 
-**Go into your next conversation prepared.** Practice questions with suggestions grounded in the role, experience, and background you provide.
+**An answer before you need it.** Voice detection ends a sentence after about half a second of silence. Whisper transcribes it on the GPU in roughly 0.1 s on Apple Silicon. The answer starts streaming right away, as short talking points you can begin saying.
 
-**Leave a meeting with something useful.** Turn captured speech into decisions, action items, and open questions you can revisit.
+**Knows who is asking.** NextCue listens to the call and your microphone separately. Only the other side's questions trigger answers. If they keep talking after a pause, the answer is replaced with one for the whole question.
 
-**Make video learning easier to review.** Capture browser video audio, generate study notes, and export subtitles for later use.
+**Light enough to leave running.** The interface is native GPU-rendered Rust ([GPUI](https://www.gpui.rs/)), with no embedded browser. Idle, it uses about 54 MB of memory in one process, versus about 100 MB across four processes for the previous web-view version. Closed windows hold no GPU surface at all, and the speech model unloads itself after three idle minutes.
 
-**Choose how your AI runs.** Ollama answers and Whisper transcription can run locally. Supported ChatGPT and Claude accounts are optional answer providers.
+**Your choice of AI.** Run answers locally with Ollama, or use the Claude API, a ChatGPT account, or Claude Code. Transcription always runs on your device.
 
 ## Find your workflow
 
 | Workflow | Features |
 | --- | --- |
-| Interviews and practice | Add your role, background, and job description; ask questions or enable automatic answer suggestions. |
-| Meetings | Capture transcripts and generate decisions, action items, and open questions. |
-| Browser videos | Capture playing audio, create study notes, and export timed SRT/WebVTT subtitles. |
-| Floating assistant | Access answers and captions, pause listening, and use configurable shortcuts. |
-| Session library | Review saved transcripts and answers, create recaps, and export Markdown. |
-| Background work | Keep sessions running through the tray; optionally enable meeting hints or pair the browser companion. |
+| Live interviews | Their audio and your mic are labelled separately; automatic answers grounded in the resume and job description you provide. |
+| Practice | Rehearse aloud; with "My mic only", questions are detected from your microphone. |
+| Meetings | Live notes with decisions, action items, and open questions; answers to questions put to you. |
+| Browser videos | Live captions, study notes, and timed SRT/WebVTT subtitles. |
+| Floating overlay | An always-on-top answer card that never takes keyboard focus from your call. |
+| Session library | Searchable saved sessions with Markdown export. |
+| Background | Menu bar/tray controls, global shortcuts, and optional meeting hints. |
 
 ## See it in action
 
-### Give your session a purpose
+| Home | Floating overlay |
+| --- | --- |
+| ![Home with workflow choices, recent sessions, and a ready check](docs/screenshots/home.png) | ![Floating overlay showing the detected question and answer](docs/screenshots/overlay.png) |
 
-Choose Interview, Practice, Meeting, or Video and supply context to guide the assistant.
+![Settings with AI provider choice and listening options](docs/screenshots/settings.png)
 
-![Session creation with sample title and role](docs/screenshots/new-session.png)
-
-### Choose your AI and audio
-
-Ollama is the default answer provider. Whisper transcribes speech locally. Settings also supports optional account providers and Jev context help.
-
-![NextCue AI and audio settings](docs/screenshots/settings.png)
-
-These screenshots show the actual web preview with sample session fields. Native audio, AI connections, and local file storage require the desktop app.
+Screenshots use sample session data and come from the app's own renderer (`cargo run --features screenshots`).
 
 ## Get started
 
-**Early preview:** run NextCue from source today. Packaged preview builds will be available through [GitHub Releases](https://github.com/itfidele/NextCue/releases) when the author publishes them.
+**Early preview:** run NextCue from source. Packaged preview builds appear under [GitHub Releases](https://github.com/itfidele/NextCue/releases) when the author publishes them.
 
-### Run the desktop app
-
-Install Node.js/npm, Rust, and the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/). For local answers, install [Ollama](https://ollama.com/) and download a model:
+Install [Rust](https://rustup.rs/) (the repo pins Rust 1.100.1, installed automatically by rustup). On macOS 13+ you also need Xcode; on Windows, Visual Studio Build Tools and LLVM. For local answers, install [Ollama](https://ollama.com/):
 
 ```sh
-ollama pull qwen2.5:7b-instruct
-npm install
-npm run dev
+ollama pull qwen2.5:3b-instruct
+cargo run --release
 ```
 
-In Settings, check your AI connection and choose **Set up transcription** to download Whisper Base once (about 148 MB). Create a session, select your audio input, and start listening. Manual questions do not require transcription setup.
+In **Settings → Listening & transcription**, choose **Set up** to download the speech model once: 57 MB for Fast, 181 MB for Accurate, plus a 1 MB voice detector. The first load prepares the GPU for about 20 seconds, once. Then create a session and choose **Start & listen**.
 
-macOS system audio requires macOS 13 or newer and Screen & System Audio Recording permission. Microphone input requires microphone permission. Windows/Linux call or browser audio requires a selected loopback or virtual audio input.
+On macOS, hearing the other side of a call needs **Screen & System Audio Recording** permission, and your voice needs **Microphone** permission. On Windows and Linux, route call audio into a loopback or virtual input and choose it under **Their audio**. Headphones avoid echo.
 
-For interface development only, run `npm run dev:web`.
+See the [user guide](docs/USER_GUIDE.md) for providers, shortcuts, the overlay, meeting hints, privacy, and limits. Pair the optional [browser companion](browser-extension/README.md) for browser meeting hints.
 
 ## Privacy and current limits
 
-- With Ollama selected and Jev disabled, transcription and AI inference stay local. Initial model downloads require internet access.
-- Connected ChatGPT/Claude providers receive questions and relevant session context. Jev sends context to TypeSafe. Provider terms and usage limits apply.
-- Sessions are saved locally as plain JSON. Audio is processed in memory rather than saved as recordings. NextCue credentials use the OS credential store; Claude Code manages its own login.
-- Listening starts from an explicit action or a meeting action you enabled. Meeting hints default to off and indicate app/page presence, not a verified active call.
-- Answers and transcripts can contain errors. Speaker diarization, PDF/DOCX resume parsing, and screen-image analysis are outside this version.
-- Subtitle timing assumes continuous playback at normal speed. Captions appear in NextCue and export as files; they are not embedded in the source video.
-- Visible windows may appear in screen sharing. Use the background/hide workflow and check your sharing preview.
+- With Ollama selected and Jev off, transcription and answers stay on your computer. Only model downloads use the internet.
+- Audio is processed in memory and never saved. Sessions are plain JSON files, one per session; only changed sessions are written. Data from NextCue 0.1 is migrated automatically and the original file is kept.
+- API keys and account tokens stay in the OS credential store. Connected providers receive questions and session context under their own terms.
+- A visible NextCue window can appear in a screen share; hide it with Cmd/Ctrl+Shift+H or share a single window. The 0.1 options for Windows capture exclusion and click-through overlays were not carried over.
+- Answers can contain errors. PDF/DOCX import, screen/coding-image analysis, and verified active-call detection are not included.
+- macOS is the development platform. Windows and Linux build in CI, but their audio, tray, and shortcuts still need hands-on verification. Commercial distribution with ChatGPT subscription sign-in requires provider approval; this project's license does not grant it.
 
-macOS is the current development platform. Windows/Linux native behavior and live paid-account inference still need verification. Commercial distribution with ChatGPT subscription sign-in requires separate provider approval; this project's license does not grant it.
-
-See the [full setup and usage guide](docs/USER_GUIDE.md) for account setup, shortcuts, permissions, exports, and platform limits, and the [browser companion guide](browser-extension/README.md) for optional pairing.
-
-## Development and desktop packaging
+## Development and packaging
 
 ```sh
-npm run build
-npm test
+cargo test
+cargo clippy --all-targets
 ```
 
-With the web preview running in another terminal and Chrome installed, run `npm run test:ui`.
-
-Build on the target operating system:
+Package on the target operating system with [cargo-packager](https://github.com/crabnebula-dev/cargo-packager):
 
 ```sh
-npm run package:mac
-# Windows: npm run package:windows
-# Linux: npm run package:linux
+cargo install cargo-packager --locked
+cargo build --release
+cargo packager --release --formats app     # macOS (.app); dmg also supported
+# Windows: --formats nsis    Linux: --formats appimage,deb
 ```
 
 ### GitHub CI/CD
 
-- **Pull requests and pushes to `main`/`master`:** frontend build, browser-companion tests, UI tests, and Rust tests on macOS, Windows, and Linux.
-- **Manual packaging:** run **Package desktop** from [GitHub Actions](https://github.com/itfidele/NextCue/actions/workflows/package.yml) to generate downloadable workflow artifacts; runs from `main` also publish an unreleased version.
-- **Automatic releases:** push to `main` with a new app version. After checks and packaging pass, the workflow creates the version tag and publishes a GitHub prerelease with all installers. Matching `v*` tags also trigger this flow.
+- **Pull requests and pushes to `main`/`master`:** version check, browser-companion tests, and Rust tests and lints on macOS, Windows, and Linux.
+- **Package desktop:** builds macOS (Apple Silicon and Intel) DMGs, a Windows NSIS installer, and Linux AppImage/deb packages with cargo-packager, then publishes a prerelease for a new version.
 
-| Platform | Packaging output |
-| --- | --- |
-| macOS Apple Silicon / Intel | DMG for each architecture |
-| Windows x64 | NSIS installer (`.exe`) |
-| Linux x64 | AppImage and Debian package (`.deb`) |
-
-See the [release guide](docs/RELEASING.md) for versioning, workflow triggers, artifacts, and signing. Published preview packages are not production signed/notarized. Already published versions are skipped; update the version for your next release.
+See the [release guide](docs/RELEASING.md) for versioning, triggers, artifacts, and signing.
 
 ## Follow along and share feedback
 

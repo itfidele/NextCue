@@ -1,0 +1,86 @@
+[package]
+name = "nextcue"
+version = "0.2.0"
+description = "A fast, lightweight desktop assistant for interviews, meetings, and videos"
+authors = ["Fidele Kirezi Cyisa"]
+license-file = "LICENSE"
+edition = "2021"
+rust-version = "1.100"
+default-run = "nextcue"
+
+[[bin]]
+name = "nextcue"
+path = "src/main.rs"
+
+[lib]
+name = "nextcue"
+path = "src/lib.rs"
+
+[dependencies]
+# Native GPU-accelerated UI (GPUI) with the GPUI Kit component library and Lucide icons.
+gpui-kit = "=0.12.0"
+
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+tokio = { version = "1.48.0", features = ["rt-multi-thread", "macros", "time", "fs", "io-util", "net", "sync", "process"] }
+reqwest = { version = "0.12.24", default-features = false, features = ["json", "stream", "rustls-tls"] }
+futures-util = "0.3.31"
+async-channel = "2.5.0"
+url = "2.5.7"
+cpal = "0.15.3"
+whisper-rs = "0.15.1"
+sha2 = "0.10.9"
+uuid = { version = "1.18.1", features = ["v4"] }
+base64 = "0.22.1"
+rand = "0.8.5"
+jsonwebtoken = "9.3.1"
+keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+fs2 = "0.4.3"
+dirs = "6.0.0"
+png = "0.17.16"
+global-hotkey = "0.11.0"
+
+# Development only: the `screenshots` feature renders every screen to PNG (see src/ui/tour.rs).
+image = { version = "0.25.1", optional = true, default-features = false }
+
+[features]
+screenshots = ["gpui-kit/test-support", "dep:image"]
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+# Linux tray icons need a GTK loop; NextCue uses shortcuts there instead.
+tray-icon = "0.28.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Metal runs Whisper on the Apple GPU: several times faster than CPU-only decoding.
+whisper-rs = { version = "0.15.1", features = ["metal"] }
+screencapturekit = "11.0.0"
+
+[dev-dependencies]
+hound = "3.5.1"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+# Keep Mach-O metadata intact on newer macOS toolchains.
+strip = false
+
+[profile.dev.package."*"]
+# Dependencies (Whisper, GPUI) are unusable unoptimized; keep app code fast to rebuild.
+opt-level = 2
+
+[package.metadata.packager]
+product-name = "NextCue"
+identifier = "com.nextcue.desktop"
+category = "Productivity"
+icons = ["assets/icons/32x32.png", "assets/icons/128x128.png", "assets/icons/128x128@2x.png", "assets/icons/icon.icns", "assets/icons/icon.ico"]
+resources = [{ src = "browser-extension", target = "browser-companion" }]
+out-dir = "target/release/packages"
+
+[package.metadata.packager.macos]
+minimum-system-version = "13.0"
+# Ad-hoc signature for preview builds; use a Developer ID identity for public releases.
+signing-identity = "-"
+info-plist-path = "assets/macos/Info.plist"
+entitlements = "assets/macos/entitlements.plist"

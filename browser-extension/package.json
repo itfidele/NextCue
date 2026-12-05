@@ -4,8 +4,12 @@
   "private": true,
   "type": "commonjs",
   "scripts": {
-    "test": "node --test routes.test.js"
+    "test": "node --test routes.test.js",
+    "test:browser": "playwright test --config tests/playwright.config.cjs"
   },
   "author": "Fidele Kirezi Cyisa",
-  "license": "UNLICENSED"
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "@playwright/test": "1.64.0"
+  }
 }

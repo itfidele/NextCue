@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 
-# Tauri embeds the desktop app manifest in its main binary. Cargo's separate
+# GPUI embeds the desktop app manifest in its main binary. Cargo's separate
 # unit-test executables also link UI libraries that need Common Controls v6.
-$messages = & cargo test --locked --manifest-path src-tauri/Cargo.toml --no-run --message-format=json
+$messages = & cargo test --locked --no-run --message-format=json
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $executables = @($messages | ForEach-Object {
     $artifact = $_ | ConvertFrom-Json
@@ -26,5 +26,5 @@ foreach ($executable in $executables) {
 
 # Reuse Cargo's normal test selection, harness, and doctest handling. The
 # build inputs are unchanged, so Cargo reuses the executable files above.
-& cargo test --locked --manifest-path src-tauri/Cargo.toml
+& cargo test --locked
 exit $LASTEXITCODE

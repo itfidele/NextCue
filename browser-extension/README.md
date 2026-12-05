@@ -27,4 +27,4 @@ This bridge is a meeting-page hint integration, not a Zoom/Teams/Google Meet cal
 
 Run the route and pairing-code tests with `node --test browser-extension/routes.test.js`.
 
-An isolated Chromium development-extension smoke test is available with `npx playwright test --config browser-extension/tests/playwright.config.cjs`. It uses a temporary browser profile, synthetic intercepted meeting pages, and a mock localhost endpoint. It never logs into meeting providers or uses a personal browser profile.
+An isolated Chromium development-extension smoke test is available with `npm --prefix browser-extension install` followed by `npm --prefix browser-extension run test:browser`. It uses a temporary browser profile, synthetic intercepted meeting pages, and a mock localhost endpoint. It never logs into meeting providers or uses a personal browser profile.
